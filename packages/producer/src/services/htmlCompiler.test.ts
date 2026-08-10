@@ -757,12 +757,10 @@ describe("detectRenderModeHints", () => {
 });
 
 describe("detectThreeDTransformUsage", () => {
-  // Still gated: the multi-face construction. This is where the real damage
-  // lives — two planes in one preserve-3d context render with their depth order
-  // inverted (18.8 dB), because the projection paints quads in DOM order with
-  // no depth test. It must stay a COMPILE-time clamp: the runtime self-verify
-  // net captures ground truth after the projection rewrite, so it compares
-  // wrong geometry against wrong geometry and passes at 65 dB.
+  it("detects CSS perspective property", () => {
+    expect(detectThreeDTransformUsage("<style>.s { perspective: 1000px; }</style>")).toBe(true);
+  });
+
   it("detects transform-style preserve-3d", () => {
     expect(detectThreeDTransformUsage("<style>.c { transform-style: preserve-3d; }</style>")).toBe(
       true,
@@ -775,37 +773,16 @@ describe("detectThreeDTransformUsage", () => {
     );
   });
 
-  // No longer gated (PRINFRA-486). Each of these is single-element 3D, which
-  // threeDProjection renders correctly; measured against a no-projection
-  // screenshot render on Chromium 152.0.7977.30. Gating them only cost speed.
-  it("does not match a bare CSS perspective property (51.1 dB through projection)", () => {
-    expect(detectThreeDTransformUsage("<style>.s { perspective: 1000px; }</style>")).toBe(false);
-  });
-
-  it("does not match the perspective() transform function", () => {
+  it("detects perspective() transform function", () => {
     expect(detectThreeDTransformUsage('<div style="transform: perspective(500px)"></div>')).toBe(
-      false,
+      true,
     );
   });
 
-  it("does not match matrix3d (49.5 dB through projection)", () => {
-    expect(
-      detectThreeDTransformUsage(
-        '<div style="transform: matrix3d(0.87,0,0.5,0,0,1,0,0,-0.5,0,0.87,0,0,0,0,1)"></div>',
-      ),
-    ).toBe(false);
-  });
-
-  it("does not match rotate3d (49.8 dB through projection)", () => {
-    expect(detectThreeDTransformUsage('<div style="transform: rotate3d(1,1,0,25deg)"></div>')).toBe(
-      false,
-    );
-  });
-
-  it("does not match GSAP transformPerspective", () => {
+  it("detects GSAP transformPerspective", () => {
     expect(
       detectThreeDTransformUsage("<script>gsap.to(el, { transformPerspective: 800 })</script>"),
-    ).toBe(false);
+    ).toBe(true);
   });
 
   it("does not match flat GSAP rotationX without a perspective context", () => {
@@ -818,16 +795,8 @@ describe("detectThreeDTransformUsage", () => {
     expect(detectThreeDTransformUsage('<div style="transform: translateZ(0)"></div>')).toBe(false);
   });
 
-  // A comp that animates a 3D transform never depended on this gate: Lim 7's
-  // at-risk-timeline gate lists 3D transforms with a default fraction floor of
-  // 0 and clamps it at runtime regardless. Narrowing only changes the outcome
-  // for STATIC 3D, so a preserve-3d comp is still caught here either way.
-  it("still gates a preserve-3d flip card even though its faces animate", () => {
-    expect(
-      detectThreeDTransformUsage(
-        '<style>.card{transform-style:preserve-3d}</style><script>gsap.to(".card",{rotationX:180})</script>',
-      ),
-    ).toBe(true);
+  it("does not match perspective: none", () => {
+    expect(detectThreeDTransformUsage("<style>.s { perspective: none; }</style>")).toBe(false);
   });
 });
 

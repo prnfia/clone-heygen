@@ -498,43 +498,6 @@ export async function initThreeDProjectionInPage(): Promise<ThreeDProjectionResu
     ...Array.from(selfQuadEls).map((g) => ({ g, self: true })),
   ];
 
-  // Depth-order guard. The draw loop paints quads in DOM order with no depth
-  // test, so painter order is the only ordering there is. That is correct while
-  // at most one quad per context can face the viewer — the two-sided flip card
-  // guarantees it via backface culling (measured 54.5 dB against a
-  // no-projection screenshot render). It is NOT correct for quads that can be
-  // simultaneously visible at different depths: two planes at +/-45 deg in one
-  // preserve-3d context rendered with their depth order INVERTED, 18.8 dB, the
-  // near plane painted behind the far one.
-  //
-  // That case cannot be left to the runtime safety net. The net captures its
-  // ground-truth frames AFTER this function rewrites the DOM, so it compares
-  // projected-DOM-via-drawElement against projected-DOM-via-screenshot; both
-  // carry the same wrong geometry and agree at 65 dB while the real output is
-  // 18.8 dB from correct. The net validates the capture path, not this rewrite.
-  //
-  // Read-only pre-pass, deliberately BEFORE the mutating loop below: declining
-  // half-way would leave earlier groups clip-path-hidden with canvases
-  // attached, and the screenshot route we fall back to would inherit that
-  // wreckage. collectQuads only reads computed styles, so running it twice is
-  // safe and costs nothing measurable.
-  for (const { g, self } of groupSpecs) {
-    if (self) continue; // a self quad is one quad; nothing to order against
-    const probe: QuadDesc[] = [];
-    collectQuads(g, [], probe);
-    const unculled = probe.filter(
-      (d) => getComputedStyle(d.el).backfaceVisibility !== "hidden",
-    ).length;
-    if (unculled > 1) {
-      return {
-        ok: false,
-        groups: 0,
-        quads: 0,
-        reason: `multi_quad_depth_order (${unculled} simultaneously-visible quads in one 3D context; painter order is unordered and the self-verify net cannot see this)`,
-      };
-    }
-  }
-
   for (const { g, self } of groupSpecs) {
     const quadDescs: QuadDesc[] = [];
     if (self) {
@@ -823,7 +786,37 @@ export async function initThreeDProjectionInPage(): Promise<ThreeDProjectionResu
       gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
       gl.useProgram(prog);
 
-      // canvas px → clip space, y flipped, z scaled into the clip volume
+      // canvas px → clip space, y flipped, z scaled into the clip volume AND
+      // NEGATED.
+      //
+      // The negation is load-bearing. CSS puts +z toward the viewer (see the
+      // convention note on the matrix helpers above); GL's depth buffer treats
+      // LARGER ndc z as FARTHER, and this context clears depth to 1 and tests
+      // LEQUAL. Passing CSS z through with a positive scale therefore inverted
+      // every depth comparison: the nearest quad got the largest depth, lost
+      // the test, and was occluded by the quad behind it.
+      //
+      // The y-flip on the row above changes handedness, which was already
+      // compensated for winding (frontFace(gl.CW) at group setup) but never
+      // for depth — so the bug only showed up once two quads in one context
+      // could be visible at the same time. A single-quad context has nothing to
+      // lose a depth test against, which is why it went unnoticed.
+      //
+      // Measured on a comp with two planes at ±45° in one preserve-3d context,
+      // drawElement render vs a screenshot render of the same comp:
+      // 18.8 dB (near plane painted behind the far one, labels and colours
+      // swapped) → 51.2 dB, visually identical to the screenshot arm. The
+      // single-quad cases are unchanged by the negation: backface flip card at
+      // rest 54.5 dB, perspective+rotationX 51.1 dB, matrix3d 49.5 dB.
+      //
+      // NOTE: this cannot be covered by a unit test — the whole enclosing
+      // function is contractually self-contained (no outer-scope references,
+      // it is shipped into the page via page.evaluate), so the matrix is not
+      // reachable from a test without breaking that contract. Verify it by
+      // rendering a two-plane preserve-3d comp on both capture paths and
+      // comparing; the self-verify net CANNOT catch a regression here, because
+      // it captures ground truth after this rewrite and would compare wrong
+      // geometry against wrong geometry.
       const ndc: Mat4 = [
         2 / canvasW,
         0,
@@ -835,7 +828,7 @@ export async function initThreeDProjectionInPage(): Promise<ThreeDProjectionResu
         1,
         0,
         0,
-        Z_SCALE,
+        -Z_SCALE,
         0,
         0,
         0,

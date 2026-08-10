@@ -324,36 +324,15 @@ export function detectRenderModeHints(html: string): RenderModeHints {
  * rotationX scene-entrance patterns) on macOS hardware GPU — this is a
  * drawElementImage limitation, not a SwiftShader artifact.
  *
- * Narrowed 2026-08-10 (PRINFRA-486) after re-measuring every signal against a
- * no-projection screenshot render on Chromium 152.0.7977.30. Single-element 3D
- * is handled correctly by `threeDProjection`, so gating it only cost speed:
- *
- *   perspective + rotationX   51.1 dB    matrix3d()   49.5 dB
- *   rotate3d()                49.8 dB    perspective + translateZ  35.2 dB
- *
- * Those five signals are no longer matched. What remains matched is the
- * multi-face construction — `transform-style: preserve-3d` and
- * `backface-visibility` — because that is where the one real damage case lives:
- * two planes at +/-45 deg in a single preserve-3d context render with their
- * depth order INVERTED (18.8 dB, near plane painted behind the far one), since
- * the projection draws quads in DOM order with no depth test.
- *
- * That case is kept at COMPILE time on purpose rather than left to the runtime
- * safety net: the net captures ground truth after the projection rewrite, so it
- * compares wrong-geometry-vs-wrong-geometry and passes at 65 dB while the real
- * output is 18.8 dB off. `threeDProjection` carries a matching runtime
- * depth-order guard for contexts that reach it by other routes.
- *
- * Comps that ANIMATE a 3D transform never depended on this gate anyway — Lim
- * 7's at-risk-timeline gate lists 3D transforms with a default fraction floor
- * of 0, so it clamps them at runtime regardless. Narrowing therefore only
- * changes the outcome for STATIC 3D.
- *
- * Flat rotationX/Y tweens without a perspective context render as 2D and are
+ * Only genuine 3D-context signals are matched: `perspective` (property or
+ * transform function), `transform-style: preserve-3d`, `backface-visibility`,
+ * `matrix3d(` / `rotate3d(`, and GSAP's `transformPerspective`. Flat
+ * rotationX/Y tweens without a perspective context render as 2D and are
  * deliberately NOT matched, nor is the ubiquitous `translateZ(0)` promotion
  * hack.
  */
-const THREE_D_CONTEXT_PATTERN = /transform-style\s*:\s*preserve-3d|backface-visibility\s*:/i;
+const THREE_D_CONTEXT_PATTERN =
+  /transform-style\s*:\s*preserve-3d|backface-visibility\s*:|perspective\s*:\s*[0-9]|perspective\s*\(|matrix3d\s*\(|rotate3d\s*\(|\btransformPerspective\b/i;
 
 export function detectThreeDTransformUsage(html: string): boolean {
   return THREE_D_CONTEXT_PATTERN.test(html);
