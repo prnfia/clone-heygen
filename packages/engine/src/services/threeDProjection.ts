@@ -498,6 +498,43 @@ export async function initThreeDProjectionInPage(): Promise<ThreeDProjectionResu
     ...Array.from(selfQuadEls).map((g) => ({ g, self: true })),
   ];
 
+  // Depth-order guard. The draw loop paints quads in DOM order with no depth
+  // test, so painter order is the only ordering there is. That is correct while
+  // at most one quad per context can face the viewer — the two-sided flip card
+  // guarantees it via backface culling (measured 54.5 dB against a
+  // no-projection screenshot render). It is NOT correct for quads that can be
+  // simultaneously visible at different depths: two planes at +/-45 deg in one
+  // preserve-3d context rendered with their depth order INVERTED, 18.8 dB, the
+  // near plane painted behind the far one.
+  //
+  // That case cannot be left to the runtime safety net. The net captures its
+  // ground-truth frames AFTER this function rewrites the DOM, so it compares
+  // projected-DOM-via-drawElement against projected-DOM-via-screenshot; both
+  // carry the same wrong geometry and agree at 65 dB while the real output is
+  // 18.8 dB from correct. The net validates the capture path, not this rewrite.
+  //
+  // Read-only pre-pass, deliberately BEFORE the mutating loop below: declining
+  // half-way would leave earlier groups clip-path-hidden with canvases
+  // attached, and the screenshot route we fall back to would inherit that
+  // wreckage. collectQuads only reads computed styles, so running it twice is
+  // safe and costs nothing measurable.
+  for (const { g, self } of groupSpecs) {
+    if (self) continue; // a self quad is one quad; nothing to order against
+    const probe: QuadDesc[] = [];
+    collectQuads(g, [], probe);
+    const unculled = probe.filter(
+      (d) => getComputedStyle(d.el).backfaceVisibility !== "hidden",
+    ).length;
+    if (unculled > 1) {
+      return {
+        ok: false,
+        groups: 0,
+        quads: 0,
+        reason: `multi_quad_depth_order (${unculled} simultaneously-visible quads in one 3D context; painter order is unordered and the self-verify net cannot see this)`,
+      };
+    }
+  }
+
   for (const { g, self } of groupSpecs) {
     const quadDescs: QuadDesc[] = [];
     if (self) {
